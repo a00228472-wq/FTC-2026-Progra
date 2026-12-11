@@ -1,0 +1,214 @@
+package org.firstinspires.ftc.teamcode;
+
+import com.qualcomm.robotcore.eventloop.opmode.LinearOpMode;
+import com.qualcomm.robotcore.eventloop.opmode.TeleOp;
+import com.qualcomm.robotcore.hardware.DcMotor;
+import com.qualcomm.robotcore.hardware.DcMotorEx;
+import com.qualcomm.robotcore.hardware.DcMotorSimple;
+import com.qualcomm.robotcore.hardware.PwmControl;
+import com.qualcomm.robotcore.hardware.Servo;
+import com.qualcomm.robotcore.hardware.ServoImplEx;
+
+import java.util.List;
+
+/**
+ * TeleOp PrincipalA (Todo en Gamepad 1)
+ *
+ * CONTROLES:
+ *  - Chasis: Stick Izq (avance/strafe), Stick Der X (giro)
+ *  - Servos: DPAD ARRIBA -> right = 0.0000, left = 1.0000
+ *            DPAD ABAJO  -> right = 0.7306, left = 0.2777
+ *  - Shooter: X (toggle encender/apagar)
+ *             R1 (Right Bumper): +50 RPM
+ *             L1 (Left Bumper) : -50 RPM
+ *  - Intake: Trigger Der (tragar) / Trigger Izq (expulsar)
+ */
+@TeleOp(name = "PrincipalA", group = "TeleOp")
+public class PrincipalA extends LinearOpMode {
+
+    // ===================== SHOOTER =====================
+    public static final double TICKS_PER_REV = 28.0;
+    public static final double DEFAULT_TARGET_RPM = 2750.0;
+    public static final double RPM_TOLERANCE = 50.0;
+    
+    private double targetRpm = DEFAULT_TARGET_RPM; // RPM ajustables dinámicamente con R1 (+50) / L1 (-50)
+
+    // ===================== HARDWARE =====================
+    private DcMotor leftFront, leftBack, rightFront, rightBack;
+    private DcMotorEx shooterMotor;
+    private DcMotor intakeMotor;
+    private Servo paloServo, paloServo2;
+
+    // ===================== ESTADO =====================
+    private boolean servosEnergized = false;
+    private double posRight = 0.7306;
+    private double posLeft  = 0.2777;
+
+    private boolean shooterActive = false;
+    private boolean lastXButton = false;
+    private boolean lastRightBumper = false;
+    private boolean lastLeftBumper = false;
+
+    @Override
+    public void runOpMode() {
+
+        // 1. CHASIS MECANUM
+        try {
+            leftFront  = hardwareMap.get(DcMotor.class, "frontleft");
+            leftBack   = hardwareMap.get(DcMotor.class, "backleft");
+            rightFront = hardwareMap.get(DcMotor.class, "frontright");
+            rightBack  = hardwareMap.get(DcMotor.class, "backright");
+        } catch (Exception e) {
+            leftFront  = hardwareMap.get(DcMotor.class, "frontLeft");
+            leftBack   = hardwareMap.get(DcMotor.class, "backLeft");
+            rightFront = hardwareMap.get(DcMotor.class, "frontRight");
+            rightBack  = hardwareMap.get(DcMotor.class, "backRight");
+        }
+        leftFront.setDirection(DcMotorSimple.Direction.REVERSE);
+        leftBack.setDirection(DcMotorSimple.Direction.REVERSE);
+        rightFront.setDirection(DcMotorSimple.Direction.FORWARD);
+        rightBack.setDirection(DcMotorSimple.Direction.FORWARD);
+        leftFront.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+        leftBack.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+        rightFront.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+        rightBack.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+
+        // 2. SHOOTER
+        try {
+            shooterMotor = hardwareMap.get(DcMotorEx.class, "shooter");
+            shooterMotor.setDirection(DcMotorEx.Direction.FORWARD);
+            shooterMotor.setMode(DcMotor.RunMode.STOP_AND_RESET_ENCODER);
+            shooterMotor.setMode(DcMotor.RunMode.RUN_USING_ENCODER);
+            shooterMotor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.FLOAT);
+        } catch (Exception e) {
+            shooterMotor = null;
+        }
+
+        // 3. INTAKE
+        try {
+            intakeMotor = hardwareMap.get(DcMotor.class, "intake");
+            intakeMotor.setDirection(DcMotor.Direction.FORWARD);
+            intakeMotor.setZeroPowerBehavior(DcMotor.ZeroPowerBehavior.BRAKE);
+        } catch (Exception e) {
+            intakeMotor = null;
+        }
+
+        // 4. SERVOS: "right" y "left"
+        paloServo  = findServo("right", "Servo3", "servos", "servo");
+        paloServo2 = findServo("left", "Servo4", "servo2", "servos2");
+        boolean usedFallback = false;
+
+        if (paloServo == null) {
+            List<Servo> all = hardwareMap.getAll(Servo.class);
+            if (!all.isEmpty()) {
+                paloServo = all.get(0);
+                usedFallback = true;
+                if (all.size() > 1 && paloServo2 == null) paloServo2 = all.get(1);
+            }
+        }
+
+        telemetry.addLine("=== PrincipalA INICIALIZADO ===");
+        telemetry.addData("Servo RIGHT ('right')", paloServo != null ? "Detectado" : "NO DETECTADO");
+        telemetry.addData("Servo LEFT ('left')", paloServo2 != null ? "Detectado" : "NO DETECTADO");
+        telemetry.addLine("Servos sin energizar hasta la primera pulsación de DPAD");
+        telemetry.update();
+
+        waitForStart();
+
+        while (opModeIsActive()) {
+
+            // ---------- CHASIS ----------
+            double drive  = -gamepad1.left_stick_y;
+            double strafe =  gamepad1.left_stick_x * 1.1;
+            double turn   =  gamepad1.right_stick_x;
+            double denom = Math.max(Math.abs(drive) + Math.abs(strafe) + Math.abs(turn), 1.0);
+
+            leftFront.setPower((drive - strafe + turn) / denom);
+            leftBack.setPower((drive + strafe + turn) / denom);
+            rightFront.setPower((drive - strafe - turn) / denom);
+            rightBack.setPower((drive + strafe - turn) / denom);
+
+            // ---------- SERVOS POSICIONES PREDETERMINADAS (DPAD) ----------
+            if (gamepad1.dpad_up) {
+                // DPAD ARRIBA: right = 0.0000, left = 1.0000
+                posRight = 0.0000;
+                posLeft  = 1.0000;
+                sendServos(posRight, posLeft);
+            } else if (gamepad1.dpad_down) {
+                // DPAD ABAJO: right = 0.7306, left = 0.2777
+                posRight = 0.7306;
+                posLeft  = 0.2777;
+                sendServos(posRight, posLeft);
+            } else if (servosEnergized) {
+                sendServos(posRight, posLeft);
+            }
+
+            // ---------- AJUSTE DINÁMICO DE RPM DEL SHOOTER (R1 / L1) ----------
+            boolean currentRightBumper = gamepad1.right_bumper; // R1
+            boolean currentLeftBumper  = gamepad1.left_bumper;  // L1
+
+            if (currentRightBumper && !lastRightBumper) {
+                targetRpm = Math.min(6000.0, targetRpm + 50.0); // R1: +50 RPM
+            }
+            if (currentLeftBumper && !lastLeftBumper) {
+                targetRpm = Math.max(0.0, targetRpm - 50.0);   // L1: -50 RPM
+            }
+
+            lastRightBumper = currentRightBumper;
+            lastLeftBumper  = currentLeftBumper;
+
+            // ---------- SHOOTER ----------
+            boolean currentX = gamepad1.x;
+            if (currentX && !lastXButton) shooterActive = !shooterActive;
+            lastXButton = currentX;
+
+            double actualRpm = 0.0;
+            double targetVelocityTicks = (targetRpm * TICKS_PER_REV) / 60.0;
+
+            if (shooterMotor != null) {
+                actualRpm = (shooterMotor.getVelocity() * 60.0) / TICKS_PER_REV;
+                if (shooterActive) shooterMotor.setVelocity(targetVelocityTicks);
+                else shooterMotor.setPower(0);
+            }
+            boolean shooterReady = shooterActive && Math.abs(actualRpm - targetRpm) < RPM_TOLERANCE;
+
+            // ---------- INTAKE ----------
+            if (intakeMotor != null) {
+                double in = gamepad1.right_trigger, out = gamepad1.left_trigger;
+                if (in > 0.1) intakeMotor.setPower(in);
+                else if (out > 0.1) intakeMotor.setPower(-out);
+                else intakeMotor.setPower(0);
+            }
+
+            // ---------- TELEMETRÍA ----------
+            telemetry.addLine("=== TELEOP PRINCIPALA ===");
+            telemetry.addData("Posición RIGHT ('right')", "%.4f", posRight);
+            telemetry.addData("Posición LEFT ('left')", "%.4f", posLeft);
+            telemetry.addData("Shooter (X)", shooterActive ? "ENCENDIDO" : "APAGADO");
+            telemetry.addData("RPM Objetivo / Real", "%.0f RPM / %.0f RPM (R1 +50 / L1 -50)", shooterActive ? targetRpm : 0.0, actualRpm);
+            telemetry.addData("Listo para disparar", shooterReady ? "🟢 LISTO PARA DISPARAR" : "🔴 CARGANDO RPM...");
+            telemetry.update();
+        }
+    }
+
+    private Servo findServo(String... names) {
+        for (String name : names) {
+            try {
+                return hardwareMap.get(Servo.class, name);
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
+    private void sendServos(double rightPos, double leftPos) {
+        if (!servosEnergized) {
+            servosEnergized = true;
+            if (paloServo instanceof ServoImplEx) ((ServoImplEx) paloServo).setPwmEnable();
+            if (paloServo2 instanceof ServoImplEx) ((ServoImplEx) paloServo2).setPwmEnable();
+        }
+
+        if (paloServo != null) paloServo.setPosition(rightPos);
+        if (paloServo2 != null) paloServo2.setPosition(leftPos);
+    }
+}
